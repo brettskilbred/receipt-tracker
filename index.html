@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Receipt Tracker</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+        .container {
+            max-width: 800px;
+            margin: auto;
+            padding: 1rem;
+        }
+        .loading-spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            border-left-color: #4a90e2;
+            animation: spin 1s ease infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <!-- Header -->
+        <header class="bg-white rounded-lg shadow-md p-6 mb-6">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2">Business Expense Tracker</h1>
+            <p class="text-gray-500">Snap a photo of your receipt to track your expenses automatically.</p>
+        </header>
+
+        <!-- User Info and Upload -->
+        <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+            <div class="flex items-center justify-between flex-wrap mb-4">
+                <span id="user-id-display" class="bg-blue-100 text-blue-800 text-xs font-semibold px-2.5 py-0.5 rounded-full"></span>
+            </div>
+            
+            <div class="flex flex-col items-center justify-center border-2 border-dashed border-gray-300 rounded-lg p-6 hover:border-blue-500 transition-colors">
+                <label for="receipt-upload" class="cursor-pointer text-blue-500 font-semibold text-center">
+                    <svg class="w-10 h-10 mx-auto mb-2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                    </svg>
+                    <span>Click or drag a receipt image to upload</span>
+                </label>
+                <input type="file" id="receipt-upload" accept="image/*" class="hidden">
+            </div>
+
+            <!-- Loading Indicator & Status Message -->
+            <div id="status-message" class="mt-4 text-center text-sm font-medium"></div>
+            <div id="loading-container" class="mt-4 flex justify-center hidden">
+                <div class="loading-spinner"></div>
+            </div>
+        </div>
+
+        <!-- Expenses List -->
+        <div class="bg-white rounded-lg shadow-md p-6">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-2xl font-semibold text-gray-800">Tracked Expenses</h2>
+                <button id="export-btn" class="px-4 py-2 bg-blue-500 text-white rounded-full text-sm font-medium hover:bg-blue-600 transition-colors">
+                    Export to CSV
+                </button>
+            </div>
+            <div id="expenses-list" class="space-y-4">
+                <!-- Expense items will be dynamically added here -->
+            </div>
+        </div>
+        
+    </div>
+
+    <!-- Message Modal -->
+    <div id="message-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden items-center justify-center p-4 z-50">
+        <div class="bg-white rounded-lg p-6 shadow-xl text-center">
+            <h3 id="modal-title" class="text-lg font-bold mb-2"></h3>
+            <p id="modal-content" class="text-gray-600 mb-4"></p>
+            <button id="modal-close-btn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600">Close</button>
+        </div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, onSnapshot, collection, serverTimestamp, getDocs, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        setLogLevel('debug');
+
+        const userIdDisplay = document.getElementById('user-id-display');
+        const fileInput = document.getElementById('receipt-upload');
+        const expensesList = document.getElementById('expenses-list');
+        const loadingContainer = document.getElementById('loading-container');
+        const statusMessage = document.getElementById('status-message');
+        const messageModal = document.getElementById('message-modal');
+        const modalTitle = document.getElementById('modal-title');
+        const modalContent = document.getElementById('modal-content');
+        const modalCloseBtn = document.getElementById('modal-close-btn');
+        const exportBtn = document.getElementById('export-btn');
+
+        let db, auth;
+        let userId;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+
+        // Modal functions
+        const showModal = (title, message) => {
+            modalTitle.textContent = title;
+            modalContent.textContent = message;
+            messageModal.classList.remove('hidden');
+            messageModal.classList.add('flex');
+        };
+
+        const hideModal = () => {
+            messageModal.classList.remove('flex');
+            messageModal.classList.add('hidden');
+        };
+        modalCloseBtn.addEventListener('click', hideModal);
+
+        // Function to display expenses
+        const renderExpenses = (expenses) => {
+            expensesList.innerHTML = ''; // Clear previous list
+            if (expenses.length === 0) {
+                expensesList.innerHTML = '<p class="text-gray-400 text-center">No expenses yet. Upload a receipt to get started!</p>';
+                return;
+            }
+            expenses.forEach(expense => {
+                const item = document.createElement('div');
+                item.className = 'bg-gray-50 p-4 rounded-lg flex items-center justify-between shadow-sm';
+                item.innerHTML = `
+                    <div>
+                        <p class="text-gray-800 font-medium">${expense.vendor}</p>
+                        <p class="text-gray-500 text-sm">Date: ${new Date(expense.date).toLocaleDateString()}</p>
+                    </div>
+                    <p class="text-green-600 font-bold text-lg">$${expense.amount.toFixed(2)}</p>
+                `;
+                expensesList.appendChild(item);
+            });
+        };
+
+        // Function to export expenses to a CSV file
+        const exportToCsv = async () => {
+            if (!userId) {
+                showModal("Export Error", "User not authenticated. Please wait for the app to load.");
+                return;
+            }
+            
+            try {
+                const expensesCollectionRef = collection(db, `artifacts/${appId}/users/${userId}/expenses`);
+                const querySnapshot = await getDocs(expensesCollectionRef);
+                
+                const expenses = [];
+                querySnapshot.forEach(doc => {
+                    expenses.push(doc.data());
+                });
+
+                if (expenses.length === 0) {
+                    showModal("Export Complete", "There are no expenses to export.");
+                    return;
+                }
+
+                const csvHeader = ["Vendor", "Amount", "Date"];
+                const csvRows = expenses.map(expense => 
+                    `"${expense.vendor}","${expense.amount}","${expense.date}"`
+                );
+                
+                const csvContent = [csvHeader.join(","), ...csvRows].join("\n");
+                
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.setAttribute('href', url);
+                link.setAttribute('download', `expenses_${new Date().toISOString().split('T')[0]}.csv`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                
+                showModal("Export Complete", "Your expenses have been downloaded as a CSV file.");
+                
+            } catch (error) {
+                console.error("Error exporting data:", error);
+                showModal("Export Error", "Failed to export data. Please check the console for details.");
+            }
+        };
+        
+        // PWA service worker registration
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('service-worker.js')
+                    .then(registration => {
+                        console.log('Service Worker registered! Scope:', registration.scope);
+                    })
+                    .catch(err => {
+                        console.log('Service Worker registration failed:', err);
+                    });
+            });
+        }
+
+        // Initialize Firebase and Authentication
+        try {
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    userIdDisplay.textContent = `User ID: ${userId}`;
+                    console.log("User authenticated with ID:", userId);
+
+                    const expensesCollectionRef = collection(db, `artifacts/${appId}/users/${userId}/expenses`);
+
+                    // Set up real-time listener
+                    onSnapshot(expensesCollectionRef, (snapshot) => {
+                        const expenses = [];
+                        snapshot.forEach(doc => {
+                            expenses.push({ id: doc.id, ...doc.data() });
+                        });
+                        expenses.sort((a, b) => b.createdAt?.toDate() - a.createdAt?.toDate());
+                        renderExpenses(expenses);
+                    }, (error) => {
+                        console.error("Error fetching expenses:", error);
+                        showModal('Error', 'Failed to load expenses. Please try refreshing the page.');
+                    });
+                } else {
+                    console.log("No user signed in. Attempting to sign in with custom token or anonymously.");
+                    if (typeof __initial_auth_token !== 'undefined') {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                }
+            });
+        } catch (error) {
+            console.error("Error initializing Firebase:", error);
+            showModal('Initialization Error', 'Failed to initialize the application. Please check the console for details.');
+        }
+
+        // Handle file upload
+        fileInput.addEventListener('change', async (event) => {
+            const file = event.target.files[0];
+            if (!file) {
+                return;
+            }
+
+            loadingContainer.classList.remove('hidden');
+            statusMessage.textContent = 'Processing your receipt...';
+
+            try {
+                // Convert image to base64
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = async () => {
+                    const base64Data = reader.result.split(',')[1];
+                    
+                    // Call Gemini API to analyze the receipt
+                    const apiKey = "";
+                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+                    const systemPrompt = "You are a financial assistant. Your task is to extract key information from a receipt image. Identify the vendor name, the total amount, and the date of the transaction. Respond only with a JSON object. If a field cannot be found, use null.";
+                    const userQuery = "Extract the vendor, amount, and date from this receipt.";
+
+                    const payload = {
+                        contents: [
+                            {
+                                role: "user",
+                                parts: [
+                                    { text: userQuery },
+                                    {
+                                        inlineData: {
+                                            mimeType: file.type,
+                                            data: base64Data
+                                        }
+                                    }
+                                ]
+                            }
+                        ],
+                        systemInstruction: {
+                            parts: [{ text: systemPrompt }]
+                        },
+                        generationConfig: {
+                            responseMimeType: "application/json",
+                            responseSchema: {
+                                type: "OBJECT",
+                                properties: {
+                                    "vendor": { "type": "STRING" },
+                                    "amount": { "type": "NUMBER" },
+                                    "date": { "type": "STRING", "format": "date" }
+                                }
+                            }
+                        }
+                    };
+
+                    const response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        const errorData = await response.json();
+                        console.error("API error:", errorData);
+                        throw new Error(`API call failed: ${response.statusText}`);
+                    }
+
+                    const result = await response.json();
+                    const candidate = result.candidates?.[0];
+                    if (candidate && candidate.content?.parts?.[0]?.text) {
+                        const jsonText = candidate.content.parts[0].text;
+                        const parsedData = JSON.parse(jsonText);
+                        
+                        // Add expense to Firestore
+                        const expensesCollectionRef = collection(db, `artifacts/${appId}/users/${userId}/expenses`);
+                        await addDoc(expensesCollectionRef, {
+                            vendor: parsedData.vendor || "Unknown Vendor",
+                            amount: parsedData.amount || 0,
+                            date: parsedData.date || new Date().toISOString().split('T')[0],
+                            createdAt: serverTimestamp()
+                        });
+                        
+                        statusMessage.textContent = 'Receipt processed and expense added successfully!';
+                        setTimeout(() => statusMessage.textContent = '', 3000); // Clear message
+                    } else {
+                        throw new Error("API response was empty or malformed.");
+                    }
+
+                };
+            } catch (error) {
+                console.error("Error processing receipt:", error);
+                statusMessage.textContent = 'Error processing receipt. Please try again.';
+                showModal('Error', `Failed to process receipt: ${error.message}`);
+            } finally {
+                loadingContainer.classList.add('hidden');
+                fileInput.value = ''; // Reset the file input
+            }
+        });
+        
+        // Add event listener for the export button
+        exportBtn.addEventListener('click', exportToCsv);
+
+    </script>
+</body>
+</html>
